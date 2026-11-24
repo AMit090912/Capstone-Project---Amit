@@ -9,7 +9,9 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DATA_FILE=/srv/sample-data/tasks.json
-RUN useradd --create-home --uid 1000 appuser
+# Apply OS security patches (fixes HIGH CVEs reported by Trivy in the base image)
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 appuser
 WORKDIR /srv/app
 COPY --from=builder /install /usr/local
 COPY app/app.py .

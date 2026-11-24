@@ -1,0 +1,107 @@
+name: CI-CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  APP_VERSION: 1.0.${{ github.run_number }}
+
+jobs:
+  # 1. Code quality, security scan of source and unit tests
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r app/requirements-dev.txt
+      - name: Lint (flake8)
+        run: flake8 app
+      - name: Security scan of code (bandit)
+        run: bandit -r app -x app/tests
+      - name: Unit tests (pytest)
+        run: pytest -v app/tests
+
+  # 2. Validate infrastructure as code
+  validate-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform format check and validate
+        working-directory: terraform
+        run: |
+          terraform fmt -check
+          terraform init -backend=false
+          terraform validate
+
+  # 3. Build the Docker image, scan it for vulnerabilities, push to GitHub Container Registry
+  build-scan-push:
+    needs: [test, validate-infra]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/task-api" >> "$GITHUB_ENV"
+      - name: Build image
+        run: docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
+      - name: Scan image for vulnerabilities (Trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.56.2 \
+            image --severity CRITICAL --ignore-unfixed --exit-code 1 $IMAGE:${{ github.sha }}
+      - name: Push image to GHCR
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest
+
+  # 4. Deploy to Kubernetes with the blue-green strategy, verify, and test rollback
+  deploy:
+    needs: build-scan-push
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/task-api:${{ github.sha }}" >> "$GITHUB_ENV"
+      - name: Create Kubernetes cluster (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: capstone
+      - name: Pull image from GHCR and load into the cluster
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker pull $IMAGE
+          kind load docker-image $IMAGE --name capstone
+      - name: First deployment (goes to BLUE)
+        run: scripts/deploy.sh $IMAGE $APP_VERSION
+      - name: New release (goes to GREEN, traffic switched with zero downtime)
+        run: scripts/deploy.sh $IMAGE $APP_VERSION
+      - name: Rollback test (traffic back to BLUE)
+        run: |
+          scripts/rollback.sh
+          test "$(kubectl -n capstone get svc task-api -o jsonpath='{.spec.selector.color}')" = "blue"
+      - name: Collect logs and cluster state
+        if: always()
+        run: |
+          mkdir -p ci-logs
+          kubectl -n capstone get all -o wide > ci-logs/cluster-state.txt || true
+          kubectl -n capstone logs -l app=task-api --tail=200 > ci-logs/app-logs.txt || true
+          kubectl -n capstone get events --sort-by=.lastTimestamp > ci-logs/events.txt || true
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deployment-logs
+          path: ci-logs/

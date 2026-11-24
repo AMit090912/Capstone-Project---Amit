@@ -23,3 +23,6 @@ terraform/*-config
 .idea/
 .DS_Store
 Thumbs.db
+
+# Report and screenshots (submitted separately)
+docs/

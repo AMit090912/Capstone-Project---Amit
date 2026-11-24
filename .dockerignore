@@ -1,0 +1,12 @@
+.git
+.github
+k8s
+terraform
+docs
+logs
+scripts
+monitoring
+**/__pycache__
+**/.pytest_cache
+app/tests
+*.md

@@ -4,7 +4,7 @@
 |---|---|
 | **Name** | Amit |
 | **Roll No** | 2301010471 |
-| **Group** | Group 1 |
+
 
 
 A simple but complete DevOps platform that takes a small Python web application from **code commit to production deployment** automatically. It covers version control, CI/CD, containerization, Kubernetes, infrastructure as code, monitoring, logging, security and a **blue-green deployment** strategy with automatic and manual rollback.
